@@ -1,11 +1,18 @@
 from flask import Blueprint, current_app, render_template, request, redirect, url_for, flash, jsonify
 from uuid import uuid4
+import hashlib
+import hmac
+import requests
+from requests.auth import HTTPBasicAuth
 from sqlalchemy.exc import IntegrityError
 
 from app import db
 from app.models import Campaign, ContactMessage, VolunteerApplication, Subscriber, Donation
 from app.forms import ContactForm, VolunteerForm, NewsletterForm
 from sqlalchemy.exc import SQLAlchemyError
+
+
+RAZORPAY_BASE_URL = "https://api.razorpay.com/v1"
 
 main_bp = Blueprint("main", __name__)
 
@@ -14,8 +21,19 @@ DATABASE_UNAVAILABLE_MESSAGE = (
     "This feature is temporarily unavailable while our data service is being configured."
 )
 
-DONATION_MIN_AMOUNT = 10          # rupees
-DONATION_MAX_AMOUNT = 1_000_000   # rupees (₹10 lakh)
+DONATION_MIN_AMOUNT = 1            # rupees (Razorpay minimum is 100 paise)
+DONATION_MAX_AMOUNT = 1_000_000    # rupees (₹10 lakh)
+
+
+def _razorpay_basic_auth():
+    """Basic-auth tuple for Razorpay API calls (Key ID, Key Secret).
+
+    The secret is read from the environment and never leaves the server.
+    """
+    return HTTPBasicAuth(
+        current_app.config.get("RAZORPAY_KEY_ID", ""),
+        current_app.config.get("RAZORPAY_KEY_SECRET", ""),
+    )
 
 
 def database_is_available():
@@ -143,7 +161,7 @@ def donate():
     )
 
 
-@main_bp.route("/donate/order", methods=["POST"])
+@main_bp.route("/api/create-order", methods=["POST"])
 def create_donation_order():
     """Create a Razorpay Order for a donation.
 
@@ -186,9 +204,10 @@ def create_donation_order():
         )
 
     try:
-        order = client.order.create(
-            {
-                "amount": amount * 100,  # rupees -> paise
+        response = requests.post(
+            f"{RAZORPAY_BASE_URL}/orders",
+            json={
+                "amount": amount * 100,  # rupees -> paise (minimum 100)
                 "currency": "INR",
                 "receipt": f"don_{uuid4().hex[:16]}",
                 "notes": {
@@ -196,9 +215,11 @@ def create_donation_order():
                     "donor_name": name,
                     "donor_email": email,
                 },
-            }
+            },
+            auth=_razorpay_basic_auth(),
+            timeout=10,
         )
-    except Exception as exc:
+    except requests.exceptions.RequestException as exc:
         current_app.logger.exception("Razorpay order creation failed: %s", exc)
         return (
             jsonify(
@@ -207,9 +228,28 @@ def create_donation_order():
             502,
         )
 
+    if response.status_code == 401:
+        current_app.logger.error("Razorpay authentication failed: %s", response.text)
+        return (
+            jsonify(
+                {
+                    "error": "Payment gateway authentication failed. "
+                    "Check RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET."
+                }
+            ),
+            401,
+        )
+    if response.status_code >= 400:
+        current_app.logger.error(
+            "Razorpay API error %s: %s", response.status_code, response.text
+        )
+        return jsonify({"error": "Payment gateway error. Please try again shortly."}), 500
+
+    order = response.json()
     return jsonify(
         {
             "order_id": order["id"],
+            "amount": order["amount"],
             "amount_paise": order["amount"],
             "currency": order.get("currency", "INR"),
             "key_id": current_app.config.get("RAZORPAY_KEY_ID", ""),
@@ -217,13 +257,14 @@ def create_donation_order():
     )
 
 
-@main_bp.route("/donate/verify", methods=["POST"])
+@main_bp.route("/api/verify-payment", methods=["POST"])
 def verify_donation():
-    """Verify the Razorpay payment signature and record the donation."""
-    client = current_app.razorpay_client
-    if client is None:
-        return jsonify({"error": "Online payments are temporarily unavailable."}), 503
+    """Verify the Razorpay payment signature and record the donation.
 
+    Algorithm: HMAC-SHA256(order_id + "|" + payment_id, RAZORPAY_KEY_SECRET)
+    compared (constant-time) with the razorpay_signature returned to the
+    browser. The payment is only marked as received when they match.
+    """
     data = request.get_json(silent=True) or {}
     order_id = str(data.get("order_id") or "")
     payment_id = str(data.get("payment_id") or "")
@@ -234,27 +275,35 @@ def verify_donation():
     if not (order_id and payment_id and signature):
         return jsonify({"error": "Missing payment details."}), 400
 
-    # Cryptographic verification — never trust the browser alone.
-    try:
-        client.utility.verify_payment_signature(
-            {
-                "razorpay_order_id": order_id,
-                "razorpay_payment_id": payment_id,
-                "razorpay_signature": signature,
-            }
+    key_secret = current_app.config.get("RAZORPAY_KEY_SECRET") or ""
+    expected = hmac.new(
+        key_secret.encode("utf-8"),
+        f"{order_id}|{payment_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not hmac.compare_digest(expected, signature):
+        current_app.logger.warning(
+            "Razorpay signature verification failed for order %s payment %s",
+            order_id,
+            payment_id,
         )
-    except Exception as exc:
-        current_app.logger.warning("Razorpay signature verification failed: %s", exc)
         return jsonify({"error": "Payment could not be verified."}), 400
 
-    # Use the canonical amount/status from Razorpay rather than the client.
+    # Use the canonical amount/status from Razorpay rather than the browser.
     amount_paise = 0
     payment_status = "authorized"
     try:
-        payment = client.payment.fetch(payment_id)
-        amount_paise = int(payment.get("amount") or 0)
-        payment_status = str(payment.get("status") or "authorized")
-    except Exception as exc:
+        payment_response = requests.get(
+            f"{RAZORPAY_BASE_URL}/payments/{payment_id}",
+            auth=_razorpay_basic_auth(),
+            timeout=10,
+        )
+        if payment_response.ok:
+            payment = payment_response.json()
+            amount_paise = int(payment.get("amount") or 0)
+            payment_status = str(payment.get("status") or "authorized")
+    except requests.exceptions.RequestException as exc:
         current_app.logger.warning("Could not fetch Razorpay payment %s: %s", payment_id, exc)
 
     try:

@@ -93,10 +93,12 @@ using the Orders API (server-side order creation + signature verification).
 Flow:
 
 1. Donor submits name, email and amount on `/donate`
-2. `POST /donate/order` creates a Razorpay Order server-side (`app.razorpay_client.order.create`)
+2. `POST /api/create-order` creates a Razorpay Order server-side
+   (`app.razorpay_client.order.create`). Minimum amount is 100 paise (₹1).
 3. The Razorpay Checkout popup opens with the `order_id` — the amount can't be tampered with
-4. After payment, `POST /donate/verify` cryptographically verifies the signature
-   (`client.utility.verify_payment_signature`) and stores a `Donation` row in the database
+4. After payment, `POST /api/verify-payment` recomputes the Razorpay signature
+   as `HMAC-SHA256(order_id + "|" + payment_id, RAZORPAY_KEY_SECRET)` and only
+   marks the donation as paid when it matches (constant-time comparison)
 5. Donor lands on `/donate/success` with their payment reference
 
 Environment variables:
