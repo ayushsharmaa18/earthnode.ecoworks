@@ -93,7 +93,7 @@ endblock %} {% block content %}
         <input
           type="number"
           id="customAmount"
-          min="10"
+          min="1"
           step="1"
           placeholder="Custom amount (₹)"
         />
@@ -130,7 +130,7 @@ endblock %} {% block content %}
 <script>
 (function () {
   var RAZORPAY_KEY = {{ razorpay_key_id | tojson }};
-  var MIN_AMOUNT = 10;
+  var MIN_AMOUNT = 1; // ₹1 = 100 paise (Razorpay minimum)
 
   var amountButtons = document.querySelectorAll(".donate-option");
   var customInput = document.getElementById("customAmount");
