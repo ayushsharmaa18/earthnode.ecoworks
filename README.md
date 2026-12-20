@@ -79,9 +79,43 @@ Tested and optimized for:
 
 ## 🔧 Installation & Deployment
 1. Clone or download this repository
-2. Ensure all files are in the root directory
-3. Deploy to Vercel, Netlify, or any static hosting service
-4. No build process required - pure HTML/CSS/JS
+2. `python -m venv venv && source venv/bin/activate`
+3. `pip install -r requirements.txt`
+4. `cp .env.example .env` and fill in your Razorpay keys (test keys while developing)
+5. `python run.py` and visit `http://localhost:5000/donate`
+6. Deploy to Vercel or any Flask-compatible hosting service
+
+## 💳 Donations (Razorpay)
+
+The donate page accepts one-time donations through [Razorpay](https://razorpay.com)
+using the Orders API (server-side order creation + signature verification).
+
+Flow:
+
+1. Donor submits name, email and amount on `/donate`
+2. `POST /donate/order` creates a Razorpay Order server-side (`app.razorpay_client.order.create`)
+3. The Razorpay Checkout popup opens with the `order_id` — the amount can't be tampered with
+4. After payment, `POST /donate/verify` cryptographically verifies the signature
+   (`client.utility.verify_payment_signature`) and stores a `Donation` row in the database
+5. Donor lands on `/donate/success` with their payment reference
+
+Environment variables:
+
+| Variable              | Where to get it                                        |
+| --------------------- | ------------------------------------------------------ |
+| `RAZORPAY_KEY_ID`     | https://dashboard.razorpay.com/app/keys                |
+| `RAZORPAY_KEY_SECRET` | https://dashboard.razorpay.com/app/keys                |
+| `DATABASE_URL`        | Optional locally; needed on Vercel to persist donations |
+
+Notes:
+
+- Donations are recorded in the `donations` table (run `flask db migrate` /
+  `flask db upgrade` after adding the model, or create the table however you
+  provision the database).
+- Even without a database the payment still completes — the success page will
+  show the Razorpay payment ID.
+- Donor receipts: email the donor using the stored payment reference; donation
+  amounts are fetched from Razorpay at verification time, never from the browser.
 
 ## 🎯 Future Enhancements
 - Actual image assets in `/assets` folder
