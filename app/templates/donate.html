@@ -49,74 +49,75 @@ endblock %} {% block content %}
       </div>
     </div>
 
-    <div style="flex: 1; min-width: 320px">
-      <div class="form-card">
-        <h3 style="margin-bottom: 0.5rem">Bank Transfer Details</h3>
-        <p style="color: #514e45; font-size: 0.9rem; margin-bottom: 1.5rem">
-          Online payment coming soon. For now, please use the details below and
-          email us your transaction ID for a receipt.
+      <div class="form-card" style="margin-top: 1.5rem">
+        <h3 style="margin-bottom: 0.5rem">Prefer a bank transfer?</h3>
+        <p style="color: #514e45; font-size: 0.9rem; margin: 0">
+          Donate online below, or email
+          <a href="mailto:earthnodecoworks@gmail.com">earthnodecoworks@gmail.com</a>
+          for our bank transfer details. Send us your transaction ID for a receipt.
         </p>
-
-        <div
-          style="
-            background: var(--color-ivory);
-            padding: 20px;
-            border-radius: var(--radius-sm);
-            margin-bottom: 1.5rem;
-          "
-        
       </div>
-      <div class="form-card">
-    <h3 style="margin-bottom:10px;">Support Our Mission</h3>
-
-    <p style="margin-bottom:20px;">
-        Choose an amount or enter your own.
-    </p>
-
-    <div class="donation-amounts">
-
-        <button class="donate-option" data-amount="500">
-            ₹500
-        </button>
-
-        <button class="donate-option" data-amount="1000">
-            ₹1000
-        </button>
-
-        <button class="donate-option" data-amount="2500">
-            ₹2500
-        </button>
-
-        <button class="donate-option" data-amount="5000">
-            ₹5000
-        </button>
-
     </div>
 
-    <input
-        type="number"
-        id="customAmount"
-        placeholder="Custom Amount"
-        style="margin-top:20px;"
-    />
+    <div style="flex: 1; min-width: 320px">
+      <div class="form-card">
+        <h3 style="margin-bottom: 10px">Support Our Mission</h3>
+        <p style="margin-bottom: 4px">Choose an amount or enter your own.</p>
 
-    <button
-        id="donateBtn"
-        class="btn btn-primary"
-        style="width:100%;margin-top:20px;"
-    >
-        ❤️ Donate Securely
-    </button>
+        <label class="donate-field" for="donorName">Full name</label>
+        <input
+          id="donorName"
+          type="text"
+          placeholder="Your name"
+          autocomplete="name"
+          maxlength="120"
+        />
 
-    <p style="font-size:.85rem;margin-top:18px;color:#666;">
-        {% if razorpay_enabled %}
-        Secure payments powered by Razorpay.<br>
-        Supports UPI, Cards, Net Banking & Wallets.
-        {% else %}
-        Online payments are temporarily unavailable. Please use the bank-transfer details above or contact us for another way to donate.
-        {% endif %}
-    </p>
-</div>
+        <label class="donate-field" for="donorEmail">Email for your receipt</label>
+        <input
+          id="donorEmail"
+          type="email"
+          placeholder="you@example.com"
+          autocomplete="email"
+          maxlength="120"
+        />
+
+        <label class="donate-field">Donation amount</label>
+        <div class="donation-amounts">
+          <button type="button" class="donate-option active" data-amount="500">₹500</button>
+          <button type="button" class="donate-option" data-amount="1000">₹1,000</button>
+          <button type="button" class="donate-option" data-amount="2500">₹2,500</button>
+          <button type="button" class="donate-option" data-amount="5000">₹5,000</button>
+        </div>
+
+        <input
+          type="number"
+          id="customAmount"
+          min="10"
+          step="1"
+          placeholder="Custom amount (₹)"
+        />
+
+        <button
+          id="donateBtn"
+          class="btn btn-primary"
+          style="width: 100%; margin-top: 20px"
+          {% if not razorpay_enabled %}disabled{% endif %}
+        >
+          ❤️ Donate Securely
+        </button>
+
+        <p id="donateMsg" class="donate-msg" role="status" aria-live="polite"></p>
+
+        <p style="font-size: 0.85rem; margin-top: 12px; color: #666">
+          {% if razorpay_enabled %}
+            Secure payments powered by Razorpay. Supports UPI, cards, net banking &amp; wallets.
+          {% else %}
+            Online payments are temporarily unavailable. Please use the bank-transfer details
+            or contact us for an alternative.
+          {% endif %}
+        </p>
+      </div>
     </div>
   </div>
 </section>
@@ -124,53 +125,163 @@ endblock %} {% block content %}
 {% endblock %}
 
 {% block scripts %}
-
 {% if razorpay_enabled %}
 <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-
 <script>
-let amount = 500;
+(function () {
+  var RAZORPAY_KEY = {{ razorpay_key_id | tojson }};
+  var MIN_AMOUNT = 10;
 
-// Select donation amount
-document.querySelectorAll(".donate-option").forEach(btn => {
-    btn.addEventListener("click", function () {
-        document.querySelectorAll(".donate-option")
-            .forEach(b => b.classList.remove("active"));
+  var amountButtons = document.querySelectorAll(".donate-option");
+  var customInput = document.getElementById("customAmount");
+  var nameInput = document.getElementById("donorName");
+  var emailInput = document.getElementById("donorEmail");
+  var donateBtn = document.getElementById("donateBtn");
+  var donateMsg = document.getElementById("donateMsg");
 
-        this.classList.add("active");
-        amount = parseInt(this.dataset.amount);
+  var selectedAmount = 500;
+
+  function setMessage(text, isError) {
+    donateMsg.textContent = text || "";
+    donateMsg.classList.toggle("donate-msg--error", Boolean(isError) && Boolean(text));
+  }
+
+  function selectAmount(value) {
+    selectedAmount = value;
+    amountButtons.forEach(function (btn) {
+      btn.classList.toggle("active", Number(btn.dataset.amount) === value);
     });
-});
+  }
 
-// Donate button
-document.getElementById("donateBtn").addEventListener("click", function () {
+  amountButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      customInput.value = "";
+      selectAmount(Number(btn.dataset.amount));
+    });
+  });
 
-    const custom = document.getElementById("customAmount").value;
+  customInput.addEventListener("input", function () {
+    var value = Number(customInput.value);
+    if (value > 0) {
+      selectedAmount = value;
+      amountButtons.forEach(function (b) {
+        b.classList.remove("active");
+      });
+    }
+  });
 
-    if (custom && Number(custom) > 0) {
-        amount = Number(custom);
+  donateBtn.addEventListener("click", function () {
+    var customValue = Number(customInput.value);
+    if (customInput.value && customValue > 0) {
+      selectedAmount = customValue;
     }
 
-    var options = {
-        key: {{ razorpay_key_id | tojson }},
-        amount: amount * 100,
-        currency: "INR",
-        name: "Earthnode Ecoworks",
-        description: "Donation",
-        handler: function (response) {
-            alert("Payment Successful!\nPayment ID: " + response.razorpay_payment_id);
-        },
-        theme: {
-            color: "#2E5E4E"
+    var name = (nameInput.value || "").trim();
+    var email = (emailInput.value || "").trim();
+    var amount = Math.round(selectedAmount);
+
+    setMessage("");
+
+    if (!name) {
+      return setMessage("Please enter your name.", true);
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return setMessage("Please enter a valid email so we can send your receipt.", true);
+    }
+    if (!Number.isFinite(amount) || amount < MIN_AMOUNT) {
+      return setMessage("Minimum donation is ₹" + MIN_AMOUNT + ".", true);
+    }
+
+    donateBtn.disabled = true;
+    donateBtn.textContent = "Creating secure payment…";
+
+    fetch("{{ url_for('main.create_donation_order') }}", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount: amount, name: name, email: email }),
+    })
+      .then(function (res) {
+        return res.json().then(function (data) {
+          return { ok: res.ok, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok) {
+          throw new Error(result.data.error || "Could not start the payment.");
         }
+        openCheckout(result.data.order_id, result.data.amount_paise, name, email);
+      })
+      .catch(function (err) {
+        setMessage(err.message || "Something went wrong. Please try again.", true);
+      })
+      .finally(function () {
+        donateBtn.disabled = false;
+        donateBtn.textContent = "❤️ Donate Securely";
+      });
+  });
+
+  function openCheckout(orderId, amountPaise, name, email) {
+    var options = {
+      key: RAZORPAY_KEY,
+      order_id: orderId,
+      amount: amountPaise,
+      currency: "INR",
+      name: "Earthnode Ecoworks",
+      description: "Donation",
+      prefill: { name: name, email: email },
+      theme: { color: "#1F3D2B" },
+      handler: function (response) {
+        verifyPayment(response, name, email);
+      },
+      modal: {
+        ondismiss: function () {
+          // Popup closed before payment completed; nothing to do.
+        },
+      },
     };
 
     var rzp = new Razorpay(options);
+    rzp.on("payment.failed", function (resp) {
+      setMessage(
+        (resp && resp.error && resp.error.description) || "Payment failed. Please try again.",
+        true
+      );
+    });
     rzp.open();
-});
+  }
 
+  function verifyPayment(response, name, email) {
+    fetch("{{ url_for('main.verify_donation') }}", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        order_id: response.razorpay_order_id,
+        payment_id: response.razorpay_payment_id,
+        signature: response.razorpay_signature,
+        name: name,
+        email: email,
+      }),
+    })
+      .then(function (res) {
+        return res.json().then(function (data) {
+          return { ok: res.ok, data: data };
+        });
+      })
+      .then(function (result) {
+        if (!result.ok) {
+          throw new Error(result.data.error || "Payment could not be verified.");
+        }
+        window.location.href = result.data.redirect;
+      })
+      .catch(function (err) {
+        setMessage(
+          err.message || "Verification failed. Contact us with your payment ID.",
+          true
+        );
+      });
+  }
+})();
 </script>
 {% endif %}
-
 {% endblock %}
 

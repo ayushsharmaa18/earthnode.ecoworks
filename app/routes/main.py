@@ -1,8 +1,9 @@
-from flask import Blueprint, current_app, render_template, request, redirect, url_for, flash
+from flask import Blueprint, current_app, render_template, request, redirect, url_for, flash, jsonify
+from uuid import uuid4
 from sqlalchemy.exc import IntegrityError
 
 from app import db
-from app.models import Campaign, ContactMessage, VolunteerApplication, Subscriber
+from app.models import Campaign, ContactMessage, VolunteerApplication, Subscriber, Donation
 from app.forms import ContactForm, VolunteerForm, NewsletterForm
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -12,6 +13,9 @@ main_bp = Blueprint("main", __name__)
 DATABASE_UNAVAILABLE_MESSAGE = (
     "This feature is temporarily unavailable while our data service is being configured."
 )
+
+DONATION_MIN_AMOUNT = 10          # rupees
+DONATION_MAX_AMOUNT = 1_000_000   # rupees (₹10 lakh)
 
 
 def database_is_available():
@@ -136,6 +140,165 @@ def donate():
         "donate.html",
         razorpay_enabled=razorpay_enabled,
         razorpay_key_id=current_app.config["RAZORPAY_KEY_ID"] if razorpay_enabled else None,
+    )
+
+
+@main_bp.route("/donate/order", methods=["POST"])
+def create_donation_order():
+    """Create a Razorpay Order for a donation.
+
+    Server-side order creation is required for the secure Checkout flow:
+    the amount is fixed here (in rupees) and converted to paise, so it
+    can never be tampered with in the browser.
+    """
+    client = current_app.razorpay_client
+    if client is None:
+        return (
+            jsonify(
+                {
+                    "error": "Online payments are temporarily unavailable. "
+                    "Please use the bank-transfer details or contact us."
+                }
+            ),
+            503,
+        )
+
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()[:120]
+    email = str(data.get("email") or "").strip()[:120]
+
+    try:
+        amount = int(data.get("amount"))
+    except (TypeError, ValueError):
+        amount = 0
+
+    if amount < DONATION_MIN_AMOUNT or amount > DONATION_MAX_AMOUNT:
+        return (
+            jsonify(
+                {
+                    "error": (
+                        f"Amount must be between ₹{DONATION_MIN_AMOUNT:,} "
+                        f"and ₹{DONATION_MAX_AMOUNT:,}."
+                    )
+                }
+            ),
+            400,
+        )
+
+    try:
+        order = client.order.create(
+            {
+                "amount": amount * 100,  # rupees -> paise
+                "currency": "INR",
+                "receipt": f"don_{uuid4().hex[:16]}",
+                "notes": {
+                    "purpose": "donation",
+                    "donor_name": name,
+                    "donor_email": email,
+                },
+            }
+        )
+    except Exception as exc:
+        current_app.logger.exception("Razorpay order creation failed: %s", exc)
+        return (
+            jsonify(
+                {"error": "Payment gateway is temporarily unreachable. Please try again shortly."}
+            ),
+            502,
+        )
+
+    return jsonify(
+        {
+            "order_id": order["id"],
+            "amount_paise": order["amount"],
+            "currency": order.get("currency", "INR"),
+            "key_id": current_app.config.get("RAZORPAY_KEY_ID", ""),
+        }
+    )
+
+
+@main_bp.route("/donate/verify", methods=["POST"])
+def verify_donation():
+    """Verify the Razorpay payment signature and record the donation."""
+    client = current_app.razorpay_client
+    if client is None:
+        return jsonify({"error": "Online payments are temporarily unavailable."}), 503
+
+    data = request.get_json(silent=True) or {}
+    order_id = str(data.get("order_id") or "")
+    payment_id = str(data.get("payment_id") or "")
+    signature = str(data.get("signature") or "")
+    name = str(data.get("name") or "").strip()[:120]
+    email = str(data.get("email") or "").strip()[:120]
+
+    if not (order_id and payment_id and signature):
+        return jsonify({"error": "Missing payment details."}), 400
+
+    # Cryptographic verification — never trust the browser alone.
+    try:
+        client.utility.verify_payment_signature(
+            {
+                "razorpay_order_id": order_id,
+                "razorpay_payment_id": payment_id,
+                "razorpay_signature": signature,
+            }
+        )
+    except Exception as exc:
+        current_app.logger.warning("Razorpay signature verification failed: %s", exc)
+        return jsonify({"error": "Payment could not be verified."}), 400
+
+    # Use the canonical amount/status from Razorpay rather than the client.
+    amount_paise = 0
+    payment_status = "authorized"
+    try:
+        payment = client.payment.fetch(payment_id)
+        amount_paise = int(payment.get("amount") or 0)
+        payment_status = str(payment.get("status") or "authorized")
+    except Exception as exc:
+        current_app.logger.warning("Could not fetch Razorpay payment %s: %s", payment_id, exc)
+
+    try:
+        existing = Donation.query.filter_by(payment_id=payment_id).first()
+        if existing is None:
+            donation = Donation(
+                order_id=order_id,
+                payment_id=payment_id,
+                signature=signature,
+                amount=amount_paise // 100,
+                currency="INR",
+                name=name or None,
+                email=email or None,
+                status="captured" if payment_status == "captured" else payment_status,
+            )
+            db.session.add(donation)
+            db.session.commit()
+    except (SQLAlchemyError, IntegrityError):
+        db.session.rollback()
+        current_app.logger.exception("Failed to record donation %s", payment_id)
+
+    return jsonify(
+        {
+            "success": True,
+            "redirect": url_for("main.donate_success", payment_id=payment_id),
+        }
+    )
+
+
+@main_bp.route("/donate/success")
+def donate_success():
+    payment_id = request.args.get("payment_id", "")
+    donation = None
+    if payment_id:
+        try:
+            donation = Donation.query.filter_by(payment_id=payment_id).first()
+        except SQLAlchemyError:
+            donation = None
+    if not donation and not payment_id:
+        return render_template("404.html"), 404
+    return render_template(
+        "donate_success.html",
+        donation=donation,
+        payment_id=payment_id,
     )
 
 

@@ -60,6 +60,25 @@ class Subscriber(db.Model):
     subscribed_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+class Donation(db.Model):
+    """One-off donations received through the Razorpay payment gateway."""
+    __tablename__ = "donations"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(db.String(64), unique=True, nullable=False, index=True)
+    payment_id = db.Column(db.String(64), unique=True, nullable=True, index=True)
+    signature = db.Column(db.String(255), nullable=True)
+    amount = db.Column(db.Integer, nullable=False)  # amount in rupees
+    currency = db.Column(db.String(8), nullable=False, default="INR")
+    name = db.Column(db.String(120), nullable=True)
+    email = db.Column(db.String(120), nullable=True)
+    status = db.Column(db.String(20), nullable=False, default="captured")
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<Donation {self.payment_id} ₹{self.amount}>"
+
+
 class AdminUser(UserMixin, db.Model):
     """Admin panel login for managing campaigns and submissions."""
     __tablename__ = "admin_users"

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Thank You — Earthnode Ecoworks{% endblock %}
+
+{% block content %}
+<section class="section section-ivory" style="padding-top: 150px; min-height: 62vh">
+  <div class="container" style="max-width: 660px; text-align: center">
+    <span class="eyebrow">Donation received</span>
+
+    {% if donation %}
+      <h1>
+        Thank you{% if donation.name %}, {{ donation.name.split(" ")[0] }}{% endif %} 💚
+      </h1>
+      <p class="hero-sub" style="max-width: 540px; margin: 0 auto 2rem">
+        {% if donation.amount %}
+          Your contribution of <strong>₹{{ "{:,}".format(donation.amount) }}</strong>
+          is already at work in our programmes.
+        {% else %}
+          Your contribution is already at work in our programmes.
+        {% endif %}
+        A receipt is on its way to the email you provided.
+      </p>
+    {% else %}
+      <h1>Thank you 💚</h1>
+      <p class="hero-sub" style="max-width: 540px; margin: 0 auto 2rem">
+        Your payment was received. Write to
+        <a href="mailto:earthnodecoworks@gmail.com">earthnodecoworks@gmail.com</a>
+        with your payment ID if you need a receipt.
+      </p>
+    {% endif %}
+
+    <div class="donation-receipt">
+      <span>Payment reference</span>
+      <strong>{% if donation and donation.payment_id %}{{ donation.payment_id }}{% else %}{{ payment_id }}{% endif %}</strong>
+      {% if donation and donation.amount %}
+        <span>Donation amount</span>
+        <strong>₹{{ "{:,}".format(donation.amount) }}</strong>
+      {% endif %}
+      {% if donation and donation.created_at %}
+        <span>Date</span>
+        <strong>{{ donation.created_at.strftime("%d %b %Y") }}</strong>
+      {% endif %}
+    </div>
+
+    <div style="margin-top: 2.5rem; display: flex; gap: 12px; justify-content: center; flex-wrap: wrap">
+      <a href="{{ url_for('main.home') }}" class="btn btn-dark">Back to Home</a>
+      <a href="{{ url_for('main.campaigns') }}" class="btn btn-primary">Explore Campaigns</a>
+    </div>
+  </div>
+</section>
+{% endblock %}
